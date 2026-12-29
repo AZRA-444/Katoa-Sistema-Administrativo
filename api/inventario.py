@@ -217,7 +217,9 @@ def _filtros_lista(qs):
         if q.isdigit() and len(q) >= 6:
             params.append(("codigo_barras", f"eq.{q}"))
         else:
-            params.append(("or", f"(nombre.ilike.*{q}*,marca.ilike.*{q}*,color.ilike.*{q}*,talla.ilike.*{q}*)"))
+            # codigo_barras incluido: hay códigos con letras (p. ej. X00126D163), completos o parciales
+            params.append(("or", f"(codigo_barras.ilike.*{q}*,nombre.ilike.*{q}*,marca.ilike.*{q}*,"
+                                 f"color.ilike.*{q}*,talla.ilike.*{q}*)"))
     return params
 
 
