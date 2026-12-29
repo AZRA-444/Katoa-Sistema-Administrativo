@@ -501,7 +501,10 @@ function filaLinea() {
         let item = state.cache.get(i.p.value);
         if (!item) {
             const r = await buscar();
-            if (r?.length === 1) { i.p.value = etiqueta(r[0]); item = r[0]; }
+            // un código completo gana aunque otros productos lo contengan dentro del suyo
+            const q = i.p.value.trim().toLowerCase();
+            const unico = r?.find((p) => String(p.codigo_barras ?? '').toLowerCase() === q) ?? (r?.length === 1 ? r[0] : null);
+            if (unico) { i.p.value = etiqueta(unico); item = unico; }
         }
         if (item) { aplicar(item); i.c.focus(); }
         else aviso('No se encontró un único producto con ese texto o código.', true);
