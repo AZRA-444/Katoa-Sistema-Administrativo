@@ -88,8 +88,8 @@
             <form id="formAbono" class="cobro-form" novalidate hidden>
                 <h3 class="cobro-h">Registrar cobro</h3>
                 <div class="grid-2">
-                    <div class="field"><label for="aMonto">Monto a abonar ($)</label>
-                        <input id="aMonto" type="number" min="0.01" step="0.01" inputmode="decimal" placeholder="0,00" /></div>
+                    <div class="field"><label for="aMonto" id="lblMonto">Monto a abonar ($)</label>
+                        <input id="aMonto" type="number" min="0.01" step="0.01" inputmode="decimal" placeholder="0,00" /><small id="aAbona" class="muted" aria-live="polite"></small></div>
                     <div class="field"><label for="aMetodo">Método de pago</label>
                         <select id="aMetodo">
                             <option value="PM">Pago móvil</option>
@@ -106,6 +106,14 @@
                         <select id="aMoneda"><option value="USD">Dólares ($)</option><option value="BS">Bolívares (Bs)</option></select></div>
                     <div class="field" id="fTasa" hidden><label for="aTasa">Tasa (Bs por $)</label>
                         <input id="aTasa" type="number" min="0" step="0.01" inputmode="decimal" /><small id="aEquiv" class="muted"></small></div>
+                    <div class="field" id="fTasaUsdt" hidden><label for="aTasaUsdt">Tasa USDT (Bs/USDT)</label>
+                        <input id="aTasaUsdt" type="number" min="0" step="0.01" inputmode="decimal" /></div>
+                    <label id="filaDesc" class="switch span" hidden>
+                        <input id="aDesc" type="checkbox" role="switch" checked />
+                        <span class="switch-pista" aria-hidden="true"></span>
+                        <span class="switch-texto"><strong>Aplicar descuento por pago en dólares</strong>
+                            <small>Solo sobre este abono. El resto de la deuda no cambia.</small></span>
+                    </label>
                     <div class="field" id="fBanco" hidden><label for="aBanco">Banco destino</label>
                         <select id="aBanco"><option value="" disabled selected>Seleccione un banco</option></select></div>
                     <div class="field" id="fRef" hidden><label for="aRef" id="lblRef">Referencia</label>
