@@ -4,7 +4,7 @@
  * Servidor: /api/historial (modos cobros_*, acciones cobro_abonar / cobro_regularizar). SQL: sql/cobros.sql
  * ========================================================================== */
 import { usd, bs, round2, fechaISO, fechaHora } from './utils/format.js';
-import { obtenerTasa, apiJson as api } from './utils/api.js';
+import { obtenerTasa, obtenerTasaUsdt, apiJson as api } from './utils/api.js';
 import { abrirFactura, aviso } from './factura-modal.js';
 import { BANCOS, METODOS_BANCO } from './utils/venta.js';
 
@@ -23,7 +23,7 @@ const METODOS = {
     EBS: 'Efectivo en bolívares', ZELLE: 'Zelle', BINANCE: 'Binance', OTROS: 'Otros',
 };
 const METODOS_USD = new Set(['ED', 'ZELLE', 'BINANCE']);
-const state = { items: [], estado: 'pendientes', q: '', seq: 0, cuenta: null, token: null, enviando: false, tasa: 0 };
+const state = { items: [], estado: 'pendientes', q: '', seq: 0, cuenta: null, token: null, enviando: false, tasa: 0, tasaUsdt: 0 };
 
 const normal = (s) => String(s ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 
@@ -151,7 +151,9 @@ function pintarCuenta(d) {
     else {
         const filas = d.abonos.map((a) => {
             const det = [METODOS[a.metodo] ?? a.metodo, dato(a.banco), dato(a.referencia) && `Ref. ${a.referencia}`,
-                a.moneda === 'BS' ? `${bs(a.monto_moneda)} a ${a.tasa_cambio}` : null, a.usuario_nombre].filter(Boolean).join(' · ');
+                a.moneda === 'BS' ? `${bs(a.monto_moneda)} a ${a.tasa_cambio}` : null,
+                a.moneda === 'USD' && Number(a.monto_moneda) < Number(a.monto_usd) ? `Recibido ${usd(Number(a.monto_moneda))} (con descuento)` : null,
+                a.usuario_nombre].filter(Boolean).join(' · ');
             return el('tr', {}, el('td', { textContent: fechaHora(a.creado_en) }), el('td', { textContent: det }),
                 el('td', { className: 'n', textContent: usd(Number(a.monto_usd)) }));
         });
@@ -169,6 +171,7 @@ async function abrirCuenta(id) {
         state.token = crypto.randomUUID();     // un envío = un token: reintentar o hacer doble clic no duplica el cobro
         $('#formAbono').reset();
         $('#aTasa').value = state.tasa ? String(state.tasa) : '';
+        $('#aTasaUsdt').value = state.tasaUsdt ? String(state.tasaUsdt) : '';
         ajustarCampos();
         $('#aError').hidden = true;
         if (!$('#dlgCuenta').open) $('#dlgCuenta').showModal();
@@ -181,10 +184,25 @@ const monedaActual = () => {
     return m === 'OTROS' ? $('#aMoneda').value : METODOS_USD.has(m) ? 'USD' : 'BS';
 };
 
+const admiteDescuento = () => METODOS_USD.has($('#aMetodo').value);
+const conDescuento = () => admiteDescuento() && $('#aDesc').checked;
+
+/** Deuda (precio de lista) que cubre cada $ recibido: igual que en Facturación. */
+function factorUsd() {
+    const tasa = Number($('#aTasa').value), usdt = Number($('#aTasaUsdt').value);
+    return conDescuento() && tasa > 0 && usdt > 0 ? Math.max(1, usdt / tasa) : 1;
+}
+
+/** Lo que hay que recibir, en la moneda del campo «monto», para liquidar el saldo. */
+const montoParaSaldo = () => round2(state.cuenta.saldo_usd / factorUsd());
+
 function ajustarCampos() {
     const m = $('#aMetodo').value;
     $('#fMoneda').hidden = m !== 'OTROS';
-    $('#fTasa').hidden = monedaActual() !== 'BS';
+    $('#filaDesc').hidden = !admiteDescuento();
+    $('#fTasa').hidden = monedaActual() !== 'BS' && !conDescuento();
+    $('#fTasaUsdt').hidden = !conDescuento();
+    $('#lblMonto').textContent = admiteDescuento() ? 'Monto recibido ($)' : 'Monto a abonar ($)';
     $('#fBanco').hidden = !METODOS_BANCO.has(m);
     $('#fRef').hidden = !METODOS_BANCO.has(m) && !['ZELLE', 'BINANCE'].includes(m);
     $('#lblRef').textContent = METODOS_BANCO.has(m) ? 'Número de referencia' : m === 'ZELLE' ? 'Número de confirmación' : 'ID de orden o referencia';
@@ -195,7 +213,9 @@ function ajustarCampos() {
 
 function equivalente() {
     const monto = Number($('#aMonto').value), tasa = Number($('#aTasa').value);
-    $('#aEquiv').textContent = monto > 0 && tasa > 0 ? `Equivale a ${bs(round2(monto * tasa))}` : '';
+    $('#aEquiv').textContent = monedaActual() === 'BS' && monto > 0 && tasa > 0 ? `Equivale a ${bs(round2(monto * tasa))}` : '';
+    $('#aAbona').textContent = monto > 0 && factorUsd() > 1
+        ? `Abona ${usd(round2(monto * factorUsd()))} a la deuda (con descuento)` : '';
 }
 
 function leerAbono() {
@@ -203,13 +223,22 @@ function leerAbono() {
     const monto = Number(val('aMonto'));
     const err = (error, campo) => ({ error, campo });
     if (!(monto > 0)) return err('Escribe el monto a abonar.', 'aMonto');
-    if (monto > c.saldo_usd + 0.004) return err(`El monto supera el saldo pendiente (${usd(c.saldo_usd)}).`, 'aMonto');
+    if (conDescuento()) {
+        if (!(Number($('#aTasa').value) > 0)) return err('Escribe la tasa de cambio.', 'aTasa');
+        if (!(Number($('#aTasaUsdt').value) > 0)) return err('Escribe la tasa USDT o desactiva el descuento.', 'aTasaUsdt');
+    }
+    if (monto > montoParaSaldo() + 0.004) return err(`El monto supera lo necesario para pagar el saldo (${usd(montoParaSaldo())}).`, 'aMonto');
     const p = { accion: 'cobro_abonar', cuenta_id: c.id, monto_usd: round2(monto), metodo: m, observaciones: val('aObs'), token: state.token };
     if (m === 'OTROS') { p.moneda = $('#aMoneda').value; if (!p.observaciones) return err('Describe el método de pago en las observaciones.', 'aObs'); }
     if (monedaActual() === 'BS') {
         const tasa = Number($('#aTasa').value);
         if (!(tasa > 0)) return err('Escribe la tasa de cambio.', 'aTasa');
         p.tasa_cambio = tasa;
+    }
+    if (conDescuento()) {
+        p.aplicar_descuento = true;
+        p.tasa_cambio = Number($('#aTasa').value);
+        p.tasa_usdt = Number($('#aTasaUsdt').value);
     }
     if (METODOS_BANCO.has(m)) {
         p.banco = $('#aBanco').value; p.referencia = val('aRef');
@@ -258,11 +287,15 @@ async function init() {
     $('#aMoneda').addEventListener('change', ajustarCampos);
     $('#aMonto').addEventListener('input', equivalente);
     $('#aTasa').addEventListener('input', equivalente);
+    $('#aTasaUsdt').addEventListener('input', (e) => { state.tasaUsdt = Number(e.target.value) || 0; equivalente(); });
+    $('#aDesc').addEventListener('change', ajustarCampos);
     $('#aRef').addEventListener('input', (e) => { if (METODOS_BANCO.has($('#aMetodo').value)) e.target.value = e.target.value.replace(/\D/g, ''); });
-    $('#btnSaldo').addEventListener('click', () => { if (state.cuenta) { $('#aMonto').value = String(state.cuenta.saldo_usd); equivalente(); } });
+    $('#btnSaldo').addEventListener('click', () => { if (state.cuenta) { $('#aMonto').value = String(montoParaSaldo()); equivalente(); } });
     $('#formAbono').addEventListener('submit', cobrar);
     state.tasa = Number(localStorage.getItem('tasaFacturacion')) || 0;   // la misma que usa Nueva venta
+    state.tasaUsdt = Number(localStorage.getItem('tasaUsdtFacturacion')) || 0;
     obtenerTasa().then((v) => { if (v > 0) state.tasa = v; });
+    obtenerTasaUsdt().then((v) => { if (v > 0) state.tasaUsdt = v; });
     await Promise.all([cargar(), cargarSinCuenta()]);
 }
 
