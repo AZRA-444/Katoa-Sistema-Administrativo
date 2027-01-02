@@ -98,12 +98,13 @@ def resumen(mes, ini, fin, ventas):
             fila(fa.get("vendedor"))["devol"] += _d(x.get("total_reembolso_usd"))
 
     # Abonos de crédito recibidos en el mes. Si la cuenta se anuló, ese dinero se devolvió: no comisiona.
-    abonos = _get("cobros_abonos", [("select", "monto_usd,cuentas_por_cobrar(vendedor,estado)"),
+    abonos = _get("cobros_abonos", [("select", "monto_usd,moneda,monto_moneda,cuentas_por_cobrar(vendedor,estado)"),
                                     ("creado_en", f"gte.{desde}"), ("creado_en", f"lt.{hasta}"), ("limit", str(TOPE))])
     for x in abonos:
         cta = x.get("cuentas_por_cobrar") or {}
         if cta.get("estado") != "anulada":
-            fila(cta.get("vendedor"))["abonos"] += _d(x.get("monto_usd"))
+            # En dólares cuenta lo recibido (con descuento), igual que la definición de «venta».
+            fila(cta.get("vendedor"))["abonos"] += _d(x.get("monto_moneda" if x.get("moneda") == "USD" else "monto_usd"))
 
     # Informativo: crédito vendido en el mes que todavía no se cobró.
     pend = _get("cuentas_por_cobrar", [("select", "vendedor,total_usd,abonado_usd"), ("estado", "eq.pendiente"),

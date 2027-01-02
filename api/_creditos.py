@@ -179,6 +179,21 @@ def ajustar_por_devolucion(id_factura, lineas):
         return FALLO
 
 
+def _recibido(cuenta_id, abonado):
+    """Dinero que de verdad entró (con descuento por divisas es menos que lo abonado). Si falla, devuelve `abonado`."""
+    try:
+        r = c._http.get(f"{c.SUPABASE_URL}/rest/v1/cobros_abonos",
+                        params={"select": "monto_usd,moneda,monto_moneda", "cuenta_id": f"eq.{cuenta_id}"},
+                        headers=c._hdr_servicio(), timeout=c.TIMEOUT)
+        filas = r.json() if r.status_code == 200 else []
+        if not filas:
+            return abonado
+        return sum((Decimal(str(a["monto_moneda" if a.get("moneda") == "USD" else "monto_usd"])) for a in filas), Decimal(0))
+    except Exception as e:  # noqa: BLE001
+        print(f"[creditos] recibido cuenta {cuenta_id} {e!r}", file=sys.stderr)
+        return abonado
+
+
 def anular_por_factura(id_factura):
     """Tras anular una factura: cierra su cuenta por cobrar (estado «anulada») para que deje de cobrarse.
     Se llama DESPUÉS de que la factura ya quedó anulada en la base, así que NUNCA lanza excepciones: un fallo
@@ -200,7 +215,10 @@ def anular_por_factura(id_factura):
         filas = r.json()
         if not filas:
             return None
-        return float(_r2(Decimal(str(filas[0].get("abonado_usd") or 0))))
+        abonado = Decimal(str(filas[0].get("abonado_usd") or 0))
+        if abonado > 0:
+            abonado = _recibido(filas[0]["id"], abonado)
+        return float(_r2(abonado))
     except Exception as e:  # noqa: BLE001 - la factura ya está anulada: no romper la respuesta
         print(f"[creditos] anular cuenta {id_factura} {e!r}", file=sys.stderr)
         return {"fallo": True}

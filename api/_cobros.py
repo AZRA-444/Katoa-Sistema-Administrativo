@@ -11,8 +11,10 @@ origen válido y rol en cada petición:
            la deuda y nadie reintentó); se regularizan con la acción cobro_regularizar
   POST {"accion": "cobro_abonar", "cuenta_id": 1, "monto_usd": 25.5, "metodo": "PM", "banco": "...",
         "referencia": "...", "observaciones": "...", "tasa_cambio": 480.12, "token": "..."}      (encargado+)
-        Registra un cobro (parcial o total) en una transacción (SQL: registrar_abono). El monto va en dólares de
-        lista, igual que la deuda; si se cobró en bolívares se guarda también el monto en Bs con la tasa usada.
+        Registra un cobro (parcial o total) en una transacción (SQL: registrar_abono). La deuda está en dólares de
+        lista. En Bs, monto_usd es lo que abona y se guarda el monto en Bs con la tasa usada. En ED/Zelle/Binance,
+        monto_usd son los dólares RECIBIDOS; con "aplicar_descuento": true (+ "tasa_cambio" y "tasa_usdt") abonan
+        monto_usd × max(1, USDT ÷ BCV), igual que en Facturación. El descuento es solo sobre ese abono.
         `token` evita registrar dos veces el mismo envío (doble clic, respuesta perdida).
   POST {"accion": "cobro_regularizar", "id_factura": "FAC-...", "plazo_dias": 30}                  (admin+)
         Crea la deuda de una factura a crédito que quedó sin registrar. El plazo cuenta desde la fecha de la venta.
@@ -43,6 +45,8 @@ REFERENCIA_DIGITAL_RE = re.compile(r"^[A-Z0-9]{4,30}$")
 METODOS_BANCO = {"PM", "TB"}   # pago móvil y transferencia: piden banco destino y referencia numérica
 METODOS_ABONO = {"PM", "TB", "PVD", "PVC", "ED", "ZELLE", "BINANCE", "EBS", "OTROS"}
 METODOS_USD = {"ED", "ZELLE", "BINANCE"}   # el resto se cobra en bolívares (OTROS trae su moneda)
+MAX_BRECHA_USDT = Decimal(2)    # igual que enviar-factura: USDT > 2× BCV es un error de digitación
+TOLERANCIA_SALDO = Decimal("0.02")   # redondeo al convertir: una diferencia así liquida el saldo exacto
 
 COLS = ("id,id_factura,cedula,nombre_cliente,telefono,vendedor,total_usd,abonado_usd,plazo_dias,"
         "fecha_venta,fecha_vence,estado,creada_en,pagada_en")
@@ -110,6 +114,11 @@ def _texto_libre(v, maximo=60):
     return re.sub(r"[^\w\s.\-]", "", v or "")[:maximo].strip()
 
 
+def _recibido_usd(a):
+    """Lo que de verdad entró: en abonos en dólares, monto_moneda (puede ser menor que lo abonado por el descuento)."""
+    return _d(a.get("monto_moneda" if a.get("moneda") == "USD" else "monto_usd"))
+
+
 def _fecha(iso):
     try:
         return date.fromisoformat(str(iso)[:10])
@@ -149,12 +158,12 @@ def _resumen(hoy):
             por_vencer += 1
     inicio = f"{hoy.isoformat()}T00:00:00-04:00"
     fin = f"{(hoy + timedelta(days=1)).isoformat()}T00:00:00-04:00"
-    abonos = _get("cobros_abonos", [("select", "monto_usd"), ("creado_en", f"gte.{inicio}"), ("creado_en", f"lt.{fin}"),
+    abonos = _get("cobros_abonos", [("select", "monto_usd,moneda,monto_moneda"), ("creado_en", f"gte.{inicio}"), ("creado_en", f"lt.{fin}"),
                                      ("limit", "5000")])
     return {
         "pendientes": min(len(filas), LIMITE_RESUMEN), "por_cobrar_usd": _f(por_cobrar),
         "vencidas": vencidas, "vencido_usd": _f(vencido), "por_vencer": por_vencer,
-        "cobrado_hoy_usd": _f(sum((_d(a.get("monto_usd")) for a in abonos), Decimal(0))),
+        "cobrado_hoy_usd": _f(sum((_recibido_usd(a) for a in abonos), Decimal(0))),
         "truncado": truncado,
     }
 
@@ -259,7 +268,24 @@ def abonar(d, u):
         _verificar_tasa(tasa)
         monto_moneda = _r2(monto * tasa)
     else:
-        monto_moneda = monto   # en dólares el abono entra a precio de lista (sin descuento por pago en divisas)
+        monto_moneda = monto   # dólares recibidos
+        aplicar = d.get("aplicar_descuento", False)
+        if not isinstance(aplicar, bool):
+            raise c.ErrorPeticion(400, "Solicitud inválida. Recarga la página e inténtalo de nuevo.")
+        if aplicar and metodo in METODOS_USD:   # «Otros» no lleva descuento, igual que en Facturación
+            bcv = _positivo(d.get("tasa_cambio"), "la tasa de cambio", Decimal(1_000_000))
+            _verificar_tasa(bcv)
+            usdt = _positivo(d.get("tasa_usdt"), "la tasa USDT", Decimal(1_000_000))
+            if usdt > bcv * MAX_BRECHA_USDT:
+                raise c.ErrorPeticion(400, "La tasa USDT parece incorrecta. Revísala e inténtalo de nuevo.")
+            monto = _r2(monto_moneda * max(Decimal(1), usdt / bcv))
+            saldo = cuenta(cuenta_id)["data"]["saldo_usd"]
+            if abs(monto - _d(saldo)) <= TOLERANCIA_SALDO and saldo > 0:
+                monto = _r2(_d(saldo))
+            if monto > monto_moneda:
+                nota = (f"Descuento divisas: recibido ${monto_moneda:.2f}, abona ${monto:.2f} "
+                        f"(BCV {bcv:.2f} / USDT {usdt:.2f})")
+                observaciones = f"{observaciones[:497 - len(nota)]} | {nota}" if observaciones else nota
 
     token = d.get("token")
     if token is not None and (not isinstance(token, str) or not TOKEN_RE.match(token)):
